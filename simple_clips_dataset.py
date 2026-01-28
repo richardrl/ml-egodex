@@ -55,8 +55,9 @@ class SimpleClipsDataset(torch.utils.data.Dataset):
             for i, tf_name in enumerate(self.query_tfs):
                 tfs[:, i] = root['/transforms/' + tf_name][frame_id:frame_id + self.horizon]
 
-            # camera extrinsic at the current timestep (for stabilization)
-            cam_ext = root['/transforms/camera'][frame_id]
+            # camera extrinsics for the full clip
+            # shape: (horizon, 4, 4)
+            cam_ext = root['/transforms/camera'][frame_id:frame_id + self.horizon]
             cam_int = root['/camera/intrinsic'][:]
             
             # natural language description of task

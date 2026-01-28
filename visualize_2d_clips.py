@@ -10,13 +10,58 @@ import argparse
 from simple_clips_dataset import SimpleClipsDataset
 from utils.skeleton_tfs import RIGHT_FINGERS, RIGHT_INDEX, RIGHT_THUMB, RIGHT_RING, RIGHT_MIDDLE, RIGHT_LITTLE
 from utils.skeleton_tfs import LEFT_FINGERS, LEFT_INDEX, LEFT_THUMB, LEFT_RING, LEFT_MIDDLE, LEFT_LITTLE
-from utils.draw_utils import draw_line_sequence, imgs_to_mp4, map_fingers_to_colors
-from utils.data_utils import convert_clip_to_current_camera_frame
-from utils.skeleton_tfs import WRISTS
+from utils.draw_utils import draw_line_sequence, draw_line, imgs_to_mp4, map_fingers_to_colors
+from utils.data_utils import convert_clip_to_current_camera_frame, convert_to_camera_frame
+from utils.skeleton_tfs import WRISTS, PSEUDO_TCP
 import numpy as np
+from PIL import Image, ImageDraw
+
+
+def draw_coordinate_frame(img, intrinsics, objectFrame_wrt_cam, axis_length=0.1):
+    """
+    Draw RGB coordinate frame axes at the given SE(3) transform.
+    Red = X-axis, Green = Y-axis, Blue = Z-axis
+    
+    img: RGB image (H, W, C) as numpy array
+    intrinsics: 3x3 camera intrinsic matrix
+    objectFrame_wrt_cam: 4x4 SE(3) transform representing object_frame_wrt_camera_frame
+                         This transforms points from object frame to camera frame:
+                         p_cam = objectFrame_wrt_cam @ p_obj
+    axis_length: length of each axis in meters
+    
+    Returns: modified RGB image as numpy array
+    """
+    # Build homogeneous coordinates for origin and axis endpoints in object frame
+    # Column 0: origin [0,0,0,1]
+    # Columns 1-3: axis endpoints [axis_length, 0, 0, 1], [0, axis_length, 0, 1], [0, 0, axis_length, 1]
+    objFrameVectors_wrt_objFrame = np.concatenate([np.eye(3) * axis_length, np.ones((1, 3))], axis=0)
+    objFrameVectors_wrt_objFrame = np.concatenate([np.array([0, 0, 0, 1])[:, None], objFrameVectors_wrt_objFrame], axis=1)
+    
+    # Transform to camera frame: p_cam = objectFrame_wrt_cam @ p_obj
+    objFrameVectors_wrt_cam = objectFrame_wrt_cam @ objFrameVectors_wrt_objFrame
+    
+    # Project to image plane: p_img = K @ p_cam (then divide by z)
+    objFramePts_wrt_imageplane = intrinsics @ objFrameVectors_wrt_cam[:3, :]
+    
+    # Normalize by z to get pixel coordinates (u, v)
+    objFramePts_wrt_imageplane = objFramePts_wrt_imageplane[:2, :] / objFramePts_wrt_imageplane[2:3, :]
+    
+    # Render onto image using PIL
+    pil_img = Image.fromarray(img)
+    img_out = pil_img.copy()
+    draw = ImageDraw.Draw(img_out, "RGB")
+    
+    origin_img_coords = tuple(objFramePts_wrt_imageplane[:, 0])
+    
+    draw.line([origin_img_coords, tuple(objFramePts_wrt_imageplane[:, 1])], fill=(255, 0, 0), width=10)   # X axis - red
+    draw.line([origin_img_coords, tuple(objFramePts_wrt_imageplane[:, 2])], fill=(0, 255, 0), width=10)   # Y axis - green
+    draw.line([origin_img_coords, tuple(objFramePts_wrt_imageplane[:, 3])], fill=(0, 0, 255), width=10)   # Z axis - blue
+    
+    return np.array(img_out)
 
 QUERY_TFS = RIGHT_FINGERS + ['rightHand', 'rightForearm'] + LEFT_FINGERS + ['leftHand', 'leftForearm']
 # QUERY_TFS = WRISTS
+QUERY_TFS = PSEUDO_TCP
 
 
 def main(args):
@@ -61,9 +106,9 @@ def main(args):
     print(f"Number of clips: {num_clips}")
     
     # Sample clip indices spaced by horizon to avoid overlapping clips
-    # selected_indices = np.random.choice(len(dataset), size=num_clips, replace=False)
+    selected_indices = np.random.choice(len(dataset), size=num_clips, replace=False)
     # selected_indices = list(range(0, num_clips))
-    selected_indices = list(range(0, num_clips * args.horizon, args.horizon))
+    # selected_indices = list(range(0, num_clips * args.horizon, args.horizon))
 
 
     for clip_idx in selected_indices:
@@ -72,10 +117,16 @@ def main(args):
         # but since it may be corrupted
         cam_int = dataset[0][2]
         tfs, cam_ext, _, imgs, _, _ = dataset[clip_idx]
+        # cam_ext shape: (horizon, 4, 4)
         
         # tfs shape: (horizon, num_tfs, 4, 4)
-        # Convert all transforms to the current camera frame (stabilized)
-        tfs_in_cam = convert_clip_to_current_camera_frame(tfs, cam_ext)
+        if args.per_timestep_camera:
+            # Convert each timestep's transforms to that timestep's camera frame
+            # This is done per-timestep in the loop below
+            tfs_in_cam = None
+        else:
+            # Convert all transforms to the current (t=0) camera frame (stabilized)
+            tfs_in_cam = convert_clip_to_current_camera_frame(tfs, cam_ext[0])
         
         # Get the current (t=0) RGB image - this will be frozen unless --use_corresponding_images is set
         current_img = imgs[0].detach().cpu().numpy().transpose(1, 2, 0)  # C x H x W -> H x W x C
@@ -89,10 +140,42 @@ def main(args):
                 # Use frozen current image
                 frame_img = current_img.copy()
             
-            # Draw hands at timestep t (using transforms in current camera frame)
-            tfs_at_t = tfs_in_cam[t]  # shape: (num_tfs, 4, 4)
-            draw_hand(right_dict, tfs_at_t, frame_img, cam_int, right=True)
-            draw_hand(left_dict, tfs_at_t, frame_img, cam_int, right=False)
+            # Get transforms in camera frame for this timestep
+            if args.per_timestep_camera:
+                # Convert this timestep's transforms to this timestep's camera frame
+                tfs_t_in_cam = convert_to_camera_frame(tfs[t], cam_ext[t])
+            else:
+                # Use pre-computed stabilized transforms
+                tfs_t_in_cam = tfs_in_cam[t]
+            
+            # Draw hands at timestep t
+            try:
+                draw_hand(right_dict, tfs_t_in_cam, frame_img, cam_int, right=True)
+                draw_hand(left_dict, tfs_t_in_cam, frame_img, cam_int, right=False)
+            except Exception as e:
+                print("Unable to draw hand. Did you query all the hand transforms?")
+            # Draw coordinate frames for all query transforms (RGB = XYZ axes)
+            if args.show_frames:
+                # Rotation matrices for hand frame adjustment
+                # +90 degrees about x-axis (for right hand)
+                Rx_pos90 = np.array([[1, 0, 0, 0],
+                                     [0, 0, -1, 0],
+                                     [0, 1, 0, 0],
+                                     [0, 0, 0, 1]])
+                # -90 degrees about x-axis (for left hand)
+                Rx_neg90 = np.array([[1, 0, 0, 0],
+                                     [0, 0, 1, 0],
+                                     [0, -1, 0, 0],
+                                     [0, 0, 0, 1]])
+                
+                for i, tf_name in enumerate(QUERY_TFS):
+                    tf_to_draw = tfs_t_in_cam[i].copy()
+                    # Apply rotation adjustment for hand frames
+                    if 'right' in tf_name.lower():
+                        tf_to_draw = tf_to_draw @ Rx_pos90
+                    elif 'left' in tf_name.lower():
+                        tf_to_draw = tf_to_draw @ Rx_neg90
+                    frame_img = draw_coordinate_frame(frame_img, cam_int, tf_to_draw)
             
             out_imgs.append(frame_img)
 
@@ -102,6 +185,9 @@ def main(args):
 
 
 if __name__ == "__main__":
+    # sample command
+#     python3 visualize_2d_clips.py --data_dir=/data/pulkitag/hamer_diffusion_policy_project/datasets/egodex/part2 --use_co
+# rresponding_images --show_frames --num_clips=10 --per_timestep_camera --horizon=48
     parser = argparse.ArgumentParser()
     parser.add_argument('--data_dir', help='path to data directory')
     parser.add_argument('--horizon', type=int, default=16, help='number of frames per clip')
@@ -109,6 +195,10 @@ if __name__ == "__main__":
     parser.add_argument('--output_mp4', help='where to save the output video', default='output_clips.mp4')
     parser.add_argument('--use_corresponding_images', action='store_true', 
                         help='use timestep-corresponding RGB image instead of frozen current image')
+    parser.add_argument('--show_frames', action='store_true',
+                        help='display RGB coordinate frames (XYZ axes) for all query transforms')
+    parser.add_argument('--per_timestep_camera', action='store_true',
+                        help='convert each timestep to its respective camera frame instead of stabilizing to current (t=0) camera frame')
     args = parser.parse_args()
 
     try:

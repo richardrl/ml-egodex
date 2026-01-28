@@ -36,4 +36,6 @@ NECK = ['neck1', 'neck2', 'neck3', 'neck4']
 # wrists
 WRISTS = ['leftHand', 'rightHand']
 
+PSEUDO_TCP = ['leftMiddleFingerKnuckle', 'rightMiddleFingerKnuckle']
+
 DEFAULT_TFS = set(LEFT_FINGERS + LEFT_ARM + RIGHT_FINGERS + RIGHT_ARM + SPINE + NECK)
