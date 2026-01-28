@@ -43,6 +43,8 @@ class SimpleDataset(torch.utils.data.Dataset):
         with h5py.File(hdf5_file, "r") as root:
             tfdtype = root['/transforms/camera'][0].dtype 
 
+            # root['transforms'].visit(print)
+
             # get SE(3) transforms. Note: all transforms (including camera extrinsics) are expressed in the ARKit origin frame, 
             # which is a stationary frame on the ground that is set at the beginning of a recording session. 
             # the exact position and orientation of the origin frame depends on how the Vision Pro is initialized. 
@@ -52,15 +54,18 @@ class SimpleDataset(torch.utils.data.Dataset):
             for i, tf_name in enumerate(self.query_tfs):
                 tfs[i] = root['/transforms/' + tf_name][frame_id]
 
+            # this extrinsic is different per frame, because the head is moving
             cam_ext = root['/transforms/camera'][frame_id] # extrinsics
             cam_int = root['/camera/intrinsic'][:] # intrinsics
-
             # natural language description of task
-            if root.attrs['llm_type'] == 'reversible':
+            llm_type = root.attrs.get('llm_type', None)
+            if llm_type == 'reversible' and 'which_llm_description' in root.attrs:
                 direction = root.attrs['which_llm_description']
-                lang_instruct = root.attrs['llm_description' if direction == '1' else 'llm_description2'] 
+                lang_instruct = root.attrs['llm_description' if direction == '1' else 'llm_description2']
+            elif 'llm_description' in root.attrs:
+                lang_instruct = root.attrs['llm_description']
             else:
-                lang_instruct = root.attrs['llm_description'] 
+                lang_instruct = "" 
 
             # add joint prediction confidences, if present in this HDF5
             confs = None

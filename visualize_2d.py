@@ -11,12 +11,16 @@ from utils.skeleton_tfs import RIGHT_FINGERS, RIGHT_INDEX, RIGHT_THUMB, RIGHT_RI
 from utils.skeleton_tfs import LEFT_FINGERS, LEFT_INDEX, LEFT_THUMB, LEFT_RING, LEFT_MIDDLE, LEFT_LITTLE
 from utils.draw_utils import draw_line_sequence, imgs_to_mp4, map_fingers_to_colors
 from utils.data_utils import convert_to_camera_frame
+from utils.skeleton_tfs import WRISTS
 
-QUERY_TFS = RIGHT_FINGERS + ['rightHand', 'rightForearm'] + LEFT_FINGERS + ['leftHand', 'leftForearm']
+# QUERY_TFS = RIGHT_FINGERS + ['rightHand', 'rightForearm'] + LEFT_FINGERS + ['leftHand', 'leftForearm']
+QUERY_TFS = WRISTS
 
 def main(args):
     # use simple pytorch dataset to load the data
+    # dataset = SimpleDataset(args.data_dir, query_tfs=QUERY_TFS)
     dataset = SimpleDataset(args.data_dir, query_tfs=QUERY_TFS)
+
     tf2idx = {k: i for i, k in enumerate(QUERY_TFS)}
     num_transitions = dataset.cumulative_len[args.num_episodes - 1]
 
@@ -53,10 +57,12 @@ def main(args):
         
     out_imgs = []
     for i in range(num_transitions):
+        print(f"Visualizing episode {i} of {num_transitions}")
         tfs, cam_ext, cam_int, cam_img, _, _ = dataset[i]
+        import pdb; pdb.set_trace()
         cam_img = cam_img.detach().cpu().numpy().transpose(1, 2, 0) # C x H x W -> H x W x C
 
-        # transform poses to camera frame
+        # transform poses to camera frame, for a single timestep
         tfs_in_cam = convert_to_camera_frame(tfs, cam_ext)
 
         # draw hands
@@ -72,7 +78,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--data_dir', help='path to data directory')
-    parser.add_argument('--num_episodes', help='number of episodes to visualize', default=1)
+    parser.add_argument('--num_episodes', help='number of episodes to visualize', default=5)
     parser.add_argument('--output_mp4', help='where to save the output video', default='output.mp4')
     args = parser.parse_args()
 

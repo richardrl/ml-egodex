@@ -1,0 +1,9 @@
+torch
+torchvision
+torchaudio
+torchcodec
+numpy
+opencv-python
+h5py
+tqdm
+plotly
